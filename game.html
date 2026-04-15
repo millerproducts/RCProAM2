@@ -1,0 +1,450 @@
+git add game.html
+git commit -m "Add single-file RC Pro-Am prototype"
+git push origin main
+content="width=device-width, initial-scale=1.0" />
+  <title>Mini RC Pro-Am Style Prototype</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+    }
+    body {
+      margin: 0;
+      background: #131313;
+      color: #f2f2f2;
+    }
+    main {
+      width: min(100vw, 1000px);
+      margin: 0 auto;
+      padding: 12px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.45rem;
+    }
+    p {
+      margin: 0 0 12px;
+      opacity: 0.95;
+    }
+    canvas {
+      width: 100%;
+      border: 1px solid #333;
+      background: #1e2a1e;
+      image-rendering: pixelated;
+      border-radius: 4px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Mini RC Pro-Am Style Prototype</h1>
+    <p>
+      Controls: <strong>Space</strong> accelerate,
+      <strong>Shift</strong> brake/reverse,
+      <strong>← → / A D</strong> steer,
+      <strong>F</strong> powerslide,
+      <strong>R</strong> reset.
+      Controller: <strong>A</strong> accel, <strong>X</strong> brake, <strong>RB</strong> slide.
+    </p>
+    <canvas id="game" width="960" height="640" aria-label="RC Pro-Am prototype canvas"></canvas>
+  </main>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    const WORLD_W = 2200;
+    const WORLD_H = 1500;
+
+    const keys = new Set();
+    window.addEventListener('keydown', (e) => {
+      keys.add(e.key.toLowerCase());
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " ", "Shift"].includes(e.key)) {
+        e.preventDefault();
+      }
+    });
+    window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+
+    function clamp(v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
+    function angleDiff(a, b) {
+      let d = a - b;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      return d;
+    }
+
+    function insideRect(x, y, r) {
+      return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+    }
+
+    const track = {
+      road: [
+        { x: 240, y: 180, w: 1720, h: 260 },
+        { x: 1710, y: 180, w: 250, h: 1140 },
+        { x: 340, y: 1060, w: 1620, h: 260 },
+        { x: 240, y: 320, w: 250, h: 1000 }
+      ],
+      mud: [
+        { x: 760, y: 260, w: 240, h: 130 },
+        { x: 1430, y: 1120, w: 250, h: 140 },
+        { x: 1740, y: 760, w: 120, h: 220 }
+      ],
+      jump: [
+        { x: 1240, y: 1085, w: 150, h: 40, dir: -Math.PI / 2 },
+        { x: 435, y: 750, w: 40, h: 160, dir: 0 }
+      ],
+      bumps: [
+        { x: 860, y: 1100, w: 420, h: 170 },
+        { x: 1750, y: 360, w: 170, h: 300 }
+      ],
+      finish: { x: 720, y: 180, w: 14, h: 260 }
+    };
+
+    const car = {
+      x: 650,
+      y: 300,
+      angle: 0,
+      moveAngle: 0,
+      speed: 0,
+      steerAngle: 0,
+      airborne: 0,
+      lapCount: 0,
+      crossedFinishThisLap: false
+    };
+
+    const vehicle = {
+      wheelbase: 36,
+      maxSteer: 0.45,
+      steerRate: 4.6,
+      accel: 900,
+      brake: 1350,
+      reverseAccel: 750,
+      maxForwardSpeed: 470,
+      maxReverseSpeed: 200,
+      dragRoad: 0.992,
+      dragMud: 0.973,
+      dragGrass: 0.964,
+      rollingRoad: 24,
+      rollingMud: 65,
+      rollingGrass: 95
+    };
+
+    let gamepadConnected = false;
+    window.addEventListener('gamepadconnected', () => {
+      gamepadConnected = true;
+    });
+    window.addEventListener('gamepaddisconnected', () => {
+      gamepadConnected = Array.from(navigator.getGamepads ? navigator.getGamepads() : []).some(Boolean);
+    });
+
+    function getInputs() {
+      const input = {
+        throttle: keys.has(' ') ? 1 : 0,
+        brake: keys.has('shift') ? 1 : 0,
+        steer: (keys.has('arrowright') || keys.has('d') ? 1 : 0) - (keys.has('arrowleft') || keys.has('a') ? 1 : 0),
+        slide: keys.has('f'),
+        reset: keys.has('r')
+      };
+
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      for (const gp of pads) {
+        if (!gp) continue;
+        gamepadConnected = true;
+
+        const stick = Math.abs(gp.axes[0] || 0) > 0.12 ? gp.axes[0] : 0;
+        const aButton = gp.buttons[0] ? (gp.buttons[0].pressed ? 1 : gp.buttons[0].value) : 0;
+        const xButton = gp.buttons[2] ? (gp.buttons[2].pressed ? 1 : gp.buttons[2].value) : 0;
+
+        input.steer = Math.abs(stick) > Math.abs(input.steer) ? stick : input.steer;
+        input.throttle = Math.max(input.throttle, aButton);
+        input.brake = Math.max(input.brake, xButton);
+
+        const slideButton = gp.buttons[5] && gp.buttons[5].pressed;
+        input.slide = input.slide || !!slideButton;
+
+        if (gp.buttons[8] && gp.buttons[8].pressed) {
+          input.reset = true;
+        }
+
+        break;
+      }
+
+      input.steer = clamp(input.steer, -1, 1);
+      return input;
+    }
+
+    function resetCar() {
+      car.x = 650;
+      car.y = 300;
+      car.angle = 0;
+      car.moveAngle = 0;
+      car.speed = 0;
+      car.steerAngle = 0;
+      car.airborne = 0;
+    }
+
+    function getSurfaceAt(x, y) {
+      const onRoad = track.road.some((r) => insideRect(x, y, r));
+      if (!onRoad) return 'grass';
+      if (track.mud.some((r) => insideRect(x, y, r))) return 'mud';
+      return 'road';
+    }
+
+    function inBumps(x, y) {
+      return track.bumps.some((r) => insideRect(x, y, r));
+    }
+
+    function getJumpAt(x, y) {
+      return track.jump.find((r) => insideRect(x, y, r)) || null;
+    }
+
+    let lapTimer = 0;
+    let bestLap = Infinity;
+    let lastTime = performance.now();
+
+    function update(dt) {
+      lapTimer += dt;
+
+      const input = getInputs();
+      if (input.reset) {
+        resetCar();
+        keys.delete('r');
+      }
+
+      const surface = getSurfaceAt(car.x, car.y);
+      const bumpZone = inBumps(car.x, car.y);
+
+      let accel = vehicle.accel;
+      let drag = vehicle.dragRoad;
+      let rolling = vehicle.rollingRoad;
+      let maxForward = vehicle.maxForwardSpeed;
+      let steerGrip = 1;
+
+      if (surface === 'mud') {
+        accel *= 0.7;
+        drag = vehicle.dragMud;
+        rolling = vehicle.rollingMud;
+        maxForward *= 0.72;
+        steerGrip = 0.75;
+      } else if (surface === 'grass') {
+        accel *= 0.58;
+        drag = vehicle.dragGrass;
+        rolling = vehicle.rollingGrass;
+        maxForward *= 0.6;
+        steerGrip = 0.6;
+      }
+
+      if (bumpZone) {
+        accel *= 0.9;
+        steerGrip *= 0.84;
+      }
+
+      const targetSteer = input.steer * vehicle.maxSteer;
+      car.steerAngle += clamp(targetSteer - car.steerAngle, -vehicle.steerRate * dt, vehicle.steerRate * dt);
+
+      if (car.airborne > 0) {
+        car.airborne -= dt;
+        car.speed *= 0.998;
+      } else {
+        const jump = getJumpAt(car.x, car.y);
+        if (jump) {
+          car.airborne = 0.35;
+          car.speed += 35;
+          car.angle = jump.dir;
+          car.moveAngle = jump.dir;
+        }
+
+        if (input.throttle > 0) {
+          car.speed += accel * input.throttle * dt;
+        }
+
+        if (input.brake > 0) {
+          if (car.speed > 0) {
+            car.speed -= vehicle.brake * input.brake * dt;
+          } else {
+            car.speed -= vehicle.reverseAccel * input.brake * dt;
+          }
+        }
+
+        if (input.throttle === 0 && input.brake === 0) {
+          if (Math.abs(car.speed) < rolling * dt) {
+            car.speed = 0;
+          } else {
+            car.speed -= Math.sign(car.speed) * rolling * dt;
+          }
+        }
+
+        car.speed *= drag;
+        car.speed = clamp(car.speed, -vehicle.maxReverseSpeed, maxForward);
+
+        const steeringStrength = clamp(Math.abs(car.speed) / 220, 0, 1) * steerGrip;
+        const yawRate = (car.speed / vehicle.wheelbase) * Math.tan(car.steerAngle) * steeringStrength;
+        car.angle += yawRate * dt;
+
+        const slideActive = input.slide && Math.abs(car.speed) > 120;
+        const alignRate = slideActive ? 2.1 : 8.5;
+
+        if (slideActive) {
+          car.moveAngle -= input.steer * 0.9 * dt * clamp(Math.abs(car.speed) / 260, 0, 1);
+        }
+
+        car.moveAngle += angleDiff(car.angle, car.moveAngle) * alignRate * dt;
+
+        if (bumpZone) {
+          car.angle += Math.sin(performance.now() * 0.03 + car.x * 0.02) * 0.0006;
+        }
+      }
+
+      car.x += Math.cos(car.moveAngle) * car.speed * dt;
+      car.y += Math.sin(car.moveAngle) * car.speed * dt;
+
+      car.x = Math.max(20, Math.min(WORLD_W - 20, car.x));
+      car.y = Math.max(20, Math.min(WORLD_H - 20, car.y));
+
+      const inFinish = insideRect(car.x, car.y, track.finish);
+      if (inFinish && !car.crossedFinishThisLap && car.y < 330) {
+        car.crossedFinishThisLap = true;
+        if (car.lapCount > 0) {
+          bestLap = Math.min(bestLap, lapTimer);
+        }
+        lapTimer = 0;
+        car.lapCount += 1;
+      }
+      if (!inFinish && car.y > 500) {
+        car.crossedFinishThisLap = false;
+      }
+    }
+
+    function drawTrack(camX, camY) {
+      ctx.fillStyle = '#315e31';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      for (const r of track.road) {
+        ctx.fillStyle = '#8b6b4b';
+        ctx.fillRect(r.x - camX, r.y - camY, r.w, r.h);
+      }
+
+      for (const r of track.bumps) {
+        ctx.fillStyle = '#a47f58';
+        ctx.fillRect(r.x - camX, r.y - camY, r.w, r.h);
+      }
+
+      for (const r of track.mud) {
+        ctx.fillStyle = '#5a4022';
+        ctx.fillRect(r.x - camX, r.y - camY, r.w, r.h);
+      }
+
+      for (const r of track.jump) {
+        ctx.fillStyle = '#d2c18c';
+        ctx.fillRect(r.x - camX, r.y - camY, r.w, r.h);
+
+        ctx.strokeStyle = '#efe1b0';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        if (r.w > r.h) {
+          ctx.moveTo(r.x - camX, r.y - camY + r.h / 2);
+          ctx.lineTo(r.x - camX + r.w, r.y - camY + r.h / 2);
+        } else {
+          ctx.moveTo(r.x - camX + r.w / 2, r.y - camY);
+          ctx.lineTo(r.x - camX + r.w / 2, r.y - camY + r.h);
+        }
+        ctx.stroke();
+      }
+
+      for (let y = track.finish.y; y < track.finish.y + track.finish.h; y += 26) {
+        ctx.fillStyle = y % 52 === 0 ? '#ffffff' : '#222';
+        ctx.fillRect(track.finish.x - camX, y - camY, track.finish.w, 26);
+      }
+    }
+
+    function drawCar(camX, camY) {
+      const drawX = car.x - camX;
+      const drawY = car.y - camY;
+
+      ctx.save();
+      ctx.translate(drawX, drawY - (car.airborne > 0 ? 10 : 0));
+      ctx.rotate(car.angle);
+
+      if (car.airborne > 0) {
+        ctx.shadowColor = 'rgba(255, 255, 255, 0.5)';
+        ctx.shadowBlur = 8;
+      }
+
+      ctx.fillStyle = '#d82e2e';
+      ctx.fillRect(-16, -10, 32, 20);
+      ctx.fillStyle = '#ffd447';
+      ctx.fillRect(8, -3, 4, 6);
+
+      // Rear wheels (left side in sprite space) stay straight.
+      ctx.fillStyle = '#0b0b0b';
+      ctx.fillRect(-14, -12, 8, 5);
+      ctx.fillRect(-14, 7, 8, 5);
+
+      // Front wheels (right side in sprite space) steer together.
+      ctx.fillStyle = '#111';
+      ctx.save();
+      ctx.translate(10, -9.5);
+      ctx.rotate(car.steerAngle * 0.9);
+      ctx.fillRect(-4, -2.5, 8, 5);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(10, 9.5);
+      ctx.rotate(car.steerAngle * 0.9);
+      ctx.fillRect(-4, -2.5, 8, 5);
+      ctx.restore();
+
+      ctx.restore();
+
+      if (car.airborne > 0) {
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.beginPath();
+        ctx.ellipse(drawX, drawY + 10, 15, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawHud(surface) {
+      const speed = Math.abs(car.speed);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+      ctx.fillRect(10, 10, 360, 140);
+      ctx.fillStyle = '#fff';
+      ctx.font = '16px sans-serif';
+      ctx.fillText(`Lap: ${car.lapCount}`, 20, 34);
+      ctx.fillText(`Lap Time: ${lapTimer.toFixed(2)}s`, 20, 56);
+      ctx.fillText(`Best: ${bestLap === Infinity ? '--' : `${bestLap.toFixed(2)}s`}`, 20, 78);
+      ctx.fillText(`Speed: ${(speed * 0.16).toFixed(0)} mph`, 20, 100);
+      ctx.fillText(`Surface: ${surface}${car.airborne > 0 ? ' (airborne)' : ''}`, 20, 122);
+      ctx.fillText('Slide: F key / Controller RB', 20, 144);
+
+      if (gamepadConnected) {
+        ctx.fillStyle = '#8fffa6';
+        ctx.fillText('Controller detected', 200, 34);
+      }
+    }
+
+    function frame(now) {
+      const dt = Math.min(0.033, (now - lastTime) / 1000);
+      lastTime = now;
+
+      update(dt);
+
+      const camX = Math.max(0, Math.min(WORLD_W - canvas.width, car.x - canvas.width / 2));
+      const camY = Math.max(0, Math.min(WORLD_H - canvas.height, car.y - canvas.height / 2));
+
+      const surface = getSurfaceAt(car.x, car.y);
+      drawTrack(camX, camY);
+      drawCar(camX, camY);
+      drawHud(surface);
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
